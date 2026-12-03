@@ -96,6 +96,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupWebView() {
+        val density = resources.displayMetrics.density
+        // إلغاء تكبير النظام التلقائي ليظهر كل بكسل بحجمه الحقيقي
+        val exactScale = (100f / density).toInt().coerceIn(25, 100)
+        webView.setInitialScale(exactScale)
+
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -103,6 +108,21 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             textZoom = 100
             mediaPlaybackRequiresUserGesture = true
+
+            // تفعيل أزرار التكبير والتصغير البرمجية وإجبار المواقع على نسخة الكمبيوتر
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        }
+
+        // عرض الدقة الفعلية التي سمحت بها الشاشة للتأكد
+        webView.post {
+            Toast.makeText(
+                this,
+                "الدقة الفعلية: ${webView.width}x${webView.height} | التكبير: ${exactScale}%",
+                Toast.LENGTH_LONG
+            ).show()
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -119,6 +139,7 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 urlInput.setText(url)
                 apply10FpsThrottle()
+                applyDesktopViewportScale() // فرض عرض سطح المكتب الكامل
             }
         }
 
@@ -363,6 +384,23 @@ class MainActivity : AppCompatActivity() {
             })();
         """.trimIndent()
         webView.evaluateJavascript(jsThrottle, null)
+    }
+
+    private fun applyDesktopViewportScale() {
+        val jsViewport = """
+            (function() {
+                var meta = document.querySelector('meta[name="viewport"]');
+                if (!meta) {
+                    meta = document.createElement('meta');
+                    meta.name = 'viewport';
+                    document.head.appendChild(meta);
+                }
+                // إجبار الصفحة على العرض بدقة سطح مكتب عريضة وإلغاء التكبير
+                var scale = (1 / (window.devicePixelRatio || 1)).toFixed(2);
+                meta.content = 'width=3840, initial-scale=' + scale;
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(jsViewport, null)
     }
 
     private fun loadEnteredUrl() {

@@ -227,26 +227,48 @@ class MainActivity : AppCompatActivity() {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
         val preferredMimes = listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)
 
-        for (mime in preferredMimes) {
-            for (info in list) {
-                if (!info.isEncoder) continue
-                val isHardware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    info.isHardwareAccelerated
-                } else {
-                    !info.name.startsWith("OMX.google.") && !info.name.startsWith("c2.android.")
-                }
-                if (!isHardware) continue
-                if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
+        // 1) أولوية للعتاد (Hardware) ثم المعالج (CPU Software) بدقة 4K
+        for (requireHardware in listOf(true, false)) {
+            for (mime in preferredMimes) {
+                for (info in list) {
+                    if (!info.isEncoder) continue
+                    val isHardware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        info.isHardwareAccelerated
+                    } else {
+                        !info.name.startsWith("OMX.google.") && !info.name.startsWith("c2.android.")
+                    }
+                    if (requireHardware && !isHardware) continue
+                    if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
 
-                val caps = info.getCapabilitiesForType(mime)
-                val vCaps = caps.videoCapabilities ?: continue
-                if (vCaps.isSizeSupported(3840, 2160)) {
-                    val bestProfile = pickBestColorProfile(mime, caps.profileLevels)
-                    return EncoderMatch(info.name, mime, bestProfile, 3840, 2160)
+                    val caps = info.getCapabilitiesForType(mime)
+                    val vCaps = caps.videoCapabilities ?: continue
+                    if (vCaps.isSizeSupported(3840, 2160)) {
+                        val bestProfile = pickBestColorProfile(mime, caps.profileLevels)
+                        return EncoderMatch(info.name, mime, bestProfile, 3840, 2160)
+                    }
                 }
             }
         }
-        return null
+
+        // 2) إذا لم يدعم مشفر المعالج 4K، نختار أعلى دقة متاحة على المعالج أو العتاد
+        var bestFallback: EncoderMatch? = null
+        var bestArea = 0
+        for (mime in preferredMimes) {
+            for (info in list) {
+                if (!info.isEncoder) continue
+                if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
+                val caps = info.getCapabilitiesForType(mime)
+                val vCaps = caps.videoCapabilities ?: continue
+                val maxW = vCaps.supportedWidths.upper.coerceAtMost(3840)
+                val maxH = vCaps.getSupportedHeightsFor(maxW).upper.coerceAtMost(2160)
+                if (vCaps.isSizeSupported(maxW, maxH) && maxW * maxH > bestArea) {
+                    bestArea = maxW * maxH
+                    val bestProfile = pickBestColorProfile(mime, caps.profileLevels)
+                    bestFallback = EncoderMatch(info.name, mime, bestProfile, maxW, maxH)
+                }
+            }
+        }
+        return bestFallback
     }
 
     private fun pickBestColorProfile(mime: String, levels: Array<MediaCodecInfo.CodecProfileLevel>?): Int {
@@ -334,7 +356,7 @@ class MainActivity : AppCompatActivity() {
 
             Toast.makeText(
                 this,
-                "تم تفعيل طبقة 4K عبر: ${match.codecName} (${match.mimeType})",
+                "تم التفعيل بدقة ${match.width}x${match.height} عبر: ${match.codecName}",
                 Toast.LENGTH_LONG
             ).show()
 

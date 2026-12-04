@@ -220,55 +220,48 @@ class MainActivity : AppCompatActivity() {
         val mimeType: String,
         val bestProfile: Int,
         val width: Int,
-        val height: Int
+        val height: Int,
+        val isSoftware: Boolean
     )
 
-    private fun findBest4KEncoder(): EncoderMatch? {
+    private fun collectCandidateEncoders(): List<EncoderMatch> {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
         val preferredMimes = listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)
+        val candidates = mutableListOf<EncoderMatch>()
 
-        // 1) أولوية للعتاد (Hardware) ثم المعالج (CPU Software) بدقة 4K
-        for (requireHardware in listOf(true, false)) {
-            for (mime in preferredMimes) {
-                for (info in list) {
-                    if (!info.isEncoder) continue
-                    val isHardware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        info.isHardwareAccelerated
-                    } else {
-                        !info.name.startsWith("OMX.google.") && !info.name.startsWith("c2.android.")
-                    }
-                    if (requireHardware && !isHardware) continue
-                    if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
-
-                    val caps = info.getCapabilitiesForType(mime)
-                    val vCaps = caps.videoCapabilities ?: continue
-                    if (vCaps.isSizeSupported(3840, 2160)) {
-                        val bestProfile = pickBestColorProfile(mime, caps.profileLevels)
-                        return EncoderMatch(info.name, mime, bestProfile, 3840, 2160)
-                    }
-                }
-            }
-        }
-
-        // 2) إذا لم يدعم مشفر المعالج 4K، نختار أعلى دقة متاحة على المعالج أو العتاد
-        var bestFallback: EncoderMatch? = null
-        var bestArea = 0
+        // نجمع مشفرات المعالج (CPU) ومشفرات العتاد، مع تجربة الدقة الكاملة ثم الأقل
         for (mime in preferredMimes) {
             for (info in list) {
                 if (!info.isEncoder) continue
                 if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
+
+                val isSw = info.name.startsWith("OMX.google.", ignoreCase = true) ||
+                    info.name.startsWith("c2.android.", ignoreCase = true) ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.isSoftwareOnly)
+
                 val caps = info.getCapabilitiesForType(mime)
                 val vCaps = caps.videoCapabilities ?: continue
+                val bestProfile = pickBestColorProfile(mime, caps.profileLevels)
+
+                if (vCaps.isSizeSupported(3840, 2160)) {
+                    candidates.add(EncoderMatch(info.name, mime, bestProfile, 3840, 2160, isSw))
+                }
                 val maxW = vCaps.supportedWidths.upper.coerceAtMost(3840)
                 val maxH = vCaps.getSupportedHeightsFor(maxW).upper.coerceAtMost(2160)
-                if (vCaps.isSizeSupported(maxW, maxH) && maxW * maxH > bestArea) {
-                    bestArea = maxW * maxH
-                    val bestProfile = pickBestColorProfile(mime, caps.profileLevels)
-                    bestFallback = EncoderMatch(info.name, mime, bestProfile, maxW, maxH)
+                if (vCaps.isSizeSupported(maxW, maxH) && (maxW != 3840 || maxH != 2160)) {
+                    candidates.add(EncoderMatch(info.name, mime, bestProfile, maxW, maxH, isSw))
+                }
+                if (vCaps.isSizeSupported(1920, 1080)) {
+                    candidates.add(EncoderMatch(info.name, mime, bestProfile, 1920, 1080, isSw))
                 }
             }
         }
-        return bestFallback
+
+        // وضع مشفرات المعالج (CPU) أولاً لتفادي خطأ MediaTek OMX -12، مع ترتيب الأعلى دقة أولاً
+        return candidates.sortedWith(
+            compareByDescending<EncoderMatch> { it.isSoftware }
+                .thenByDescending { it.width * it.height }
+        )
     }
 
     private fun pickBestColorProfile(mime: String, levels: Array<MediaCodecInfo.CodecProfileLevel>?): Int {
@@ -293,78 +286,101 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVideo4kPipeline() {
-        val match = findBest4KEncoder()
-        if (match == null) {
-            Toast.makeText(
-                this,
-                "لم يتم العثور على مشفر فيديو 4K عتادي في هذا التلفزيون. سيستمر العرض العادي.",
-                Toast.LENGTH_LONG
-            ).show()
+        val candidates = collectCandidateEncoders()
+        if (candidates.isEmpty()) {
+            Toast.makeText(this, "لم يتم العثور على أي مشفر فيديو مدعوم", Toast.LENGTH_LONG).show()
             return
         }
 
-        try {
-            val format = MediaFormat.createVideoFormat(match.mimeType, match.width, match.height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, 25_000_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, 10)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
-                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-                if (match.bestProfile != -1) {
-                    setInteger(MediaFormat.KEY_PROFILE, match.bestProfile)
+        video4kSurfaceView.visibility = View.VISIBLE
+        val outputSurface = video4kSurfaceView.holder.surface
+        if (!outputSurface.isValid) {
+            Toast.makeText(this, "سطح الفيديو غير جاهز بعد، أعد الضغط", Toast.LENGTH_SHORT).show()
+            stopVideo4kPipeline()
+            return
+        }
+
+        var startedMatch: EncoderMatch? = null
+        var startedFormat: MediaFormat? = null
+        var lastError = ""
+
+        for (match in candidates) {
+            // نجرب أولاً مع تحسينات الألوان، ثم بالإعدادات الأساسية إذا رفضها المشفر
+            for (useAdvancedColor in listOf(true, false)) {
+                var testEnc: MediaCodec? = null
+                var testSurface: Surface? = null
+                try {
+                    val bitrate = if (match.width >= 3840) 12_000_000 else 6_000_000
+                    val format = MediaFormat.createVideoFormat(match.mimeType, match.width, match.height).apply {
+                        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                        setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                        setInteger(MediaFormat.KEY_FRAME_RATE, 10)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                        if (useAdvancedColor) {
+                            setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                            setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
+                            setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                            if (match.bestProfile != -1) {
+                                setInteger(MediaFormat.KEY_PROFILE, match.bestProfile)
+                            }
+                        }
+                    }
+
+                    testEnc = MediaCodec.createByCodecName(match.codecName)
+                    testEnc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    testSurface = testEnc.createInputSurface()
+                    testEnc.start()
+
+                    encoder = testEnc
+                    startedMatch = match
+                    startedFormat = format
+
+                    val dec = MediaCodec.createDecoderByType(match.mimeType)
+                    dec.configure(format, outputSurface, null, 0)
+                    dec.start()
+                    decoder = dec
+
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                    virtualDisplay = dm.createVirtualDisplay(
+                        "TV4KWebDisplay",
+                        match.width,
+                        match.height,
+                        320,
+                        testSurface,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                    )
+                    presentation = WebPresentation(this, virtualDisplay!!.display, webView).apply { show() }
+                    break
+                } catch (e: Exception) {
+                    lastError = e.message ?: "Error"
+                    try { testSurface?.release() } catch (_: Exception) {}
+                    try { testEnc?.stop(); testEnc?.release() } catch (_: Exception) {}
+                    encoder = null
+                    try { decoder?.stop(); decoder?.release() } catch (_: Exception) {}
+                    decoder = null
                 }
             }
-
-            val enc = MediaCodec.createByCodecName(match.codecName)
-            enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val inputSurface = enc.createInputSurface()
-            enc.start()
-            encoder = enc
-
-            video4kSurfaceView.visibility = View.VISIBLE
-            val outputSurface = video4kSurfaceView.holder.surface
-            if (!outputSurface.isValid) {
-                Toast.makeText(this, "سطح الفيديو غير جاهز بعد، أعد الضغط", Toast.LENGTH_SHORT).show()
-                stopVideo4kPipeline()
-                return
-            }
-
-            val dec = MediaCodec.createDecoderByType(match.mimeType)
-            dec.configure(format, outputSurface, null, 0)
-            dec.start()
-            decoder = dec
-
-            // نقل WebView إلى شاشة العرض الافتراضية بدقة 3840x2160
-            (webView.parent as? ViewGroup)?.removeView(webView)
-            val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-            virtualDisplay = dm.createVirtualDisplay(
-                "TV4KWebDisplay",
-                match.width,
-                match.height,
-                320,
-                inputSurface,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-            )
-
-            presentation = WebPresentation(this, virtualDisplay!!.display, webView).apply { show() }
-
-            isVideo4kActive = true
-            pipelineRunning = true
-            btnVideo4kMode.text = "إيقاف 4K"
-
-            Toast.makeText(
-                this,
-                "تم التفعيل بدقة ${match.width}x${match.height} عبر: ${match.codecName}",
-                Toast.LENGTH_LONG
-            ).show()
-
-            startCodecLoop(enc, dec)
-        } catch (e: Exception) {
-            Toast.makeText(this, "تعذر تشغيل طبقة الفيديو 4K: ${e.message}", Toast.LENGTH_LONG).show()
-            stopVideo4kPipeline()
+            if (startedMatch != null) break
         }
+
+        if (startedMatch == null || encoder == null || decoder == null || startedFormat == null) {
+            Toast.makeText(this, "تعذر تشغيل أي مشفر: $lastError", Toast.LENGTH_LONG).show()
+            stopVideo4kPipeline()
+            return
+        }
+
+        isVideo4kActive = true
+        pipelineRunning = true
+        btnVideo4kMode.text = "إيقاف 4K"
+
+        Toast.makeText(
+            this,
+            "تم التفعيل بدقة ${startedMatch.width}x${startedMatch.height} عبر: ${startedMatch.codecName}",
+            Toast.LENGTH_LONG
+        ).show()
+
+        startCodecLoop(encoder!!, decoder!!)
     }
 
     private fun startCodecLoop(enc: MediaCodec, dec: MediaCodec) {

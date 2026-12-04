@@ -22,6 +22,7 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -74,6 +75,7 @@ class MainActivity : AppCompatActivity() {
 
     // متغيرات خط أنابيب الفيديو 4K التجريبي
     private var isVideo4kActive = false
+    private var pendingVideo4kStart = false
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: WebPresentation? = null
     private var encoder: MediaCodec? = null
@@ -101,6 +103,17 @@ class MainActivity : AppCompatActivity() {
         pdfViewerLayout = findViewById(R.id.pdfViewerLayout)
         pdfImageView = findViewById(R.id.pdfImageView)
         txtPdfPage = findViewById(R.id.txtPdfPage)
+
+        video4kSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                if (pendingVideo4kStart) {
+                    pendingVideo4kStart = false
+                    launchVideo4kWithSurface(holder.surface)
+                }
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {}
+        })
 
         setupCursorAppearance()
         setupWebView()
@@ -286,16 +299,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVideo4kPipeline() {
+        video4kSurfaceView.visibility = View.VISIBLE
+        val surface = video4kSurfaceView.holder.surface
+        if (surface != null && surface.isValid) {
+            launchVideo4kWithSurface(surface)
+        } else {
+            pendingVideo4kStart = true
+        }
+    }
+
+    private fun launchVideo4kWithSurface(outputSurface: Surface) {
         val candidates = collectCandidateEncoders()
         if (candidates.isEmpty()) {
             Toast.makeText(this, "لم يتم العثور على أي مشفر فيديو مدعوم", Toast.LENGTH_LONG).show()
-            return
-        }
-
-        video4kSurfaceView.visibility = View.VISIBLE
-        val outputSurface = video4kSurfaceView.holder.surface
-        if (!outputSurface.isValid) {
-            Toast.makeText(this, "سطح الفيديو غير جاهز بعد، أعد الضغط", Toast.LENGTH_SHORT).show()
             stopVideo4kPipeline()
             return
         }
@@ -416,6 +432,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopVideo4kPipeline() {
+        pendingVideo4kStart = false
         pipelineRunning = false
         isVideo4kActive = false
         btnVideo4kMode.text = "4K فيديو"

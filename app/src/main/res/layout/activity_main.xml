@@ -5,40 +5,48 @@
     android:orientation="vertical"
     android:background="#121212">
 
-    <LinearLayout
+    <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:padding="10dp"
-        android:background="#1E1E1E">
+        android:background="#1E1E1E"
+        android:scrollbars="none">
 
-        <Button android:id="@+id/btnBack" android:layout_width="44dp" android:layout_height="48dp" android:text="◀" android:focusable="true" />
-        <Button android:id="@+id/btnForward" android:layout_width="44dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="▶" android:focusable="true" />
-        <Button android:id="@+id/btnReload" android:layout_width="44dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="⟳" android:focusable="true" />
-        <Button android:id="@+id/btnHome" android:layout_width="44dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="⌂" android:focusable="true" />
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:padding="10dp">
 
-        <EditText
-            android:id="@+id/urlInput"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_weight="1"
-            android:layout_marginHorizontal="8dp"
-            android:hint="اكتب رابط الموقع أو ملف PDF..."
-            android:textColor="#FFFFFF"
-            android:textColorHint="#888888"
-            android:background="#2C2C2C"
-            android:paddingHorizontal="14dp"
-            android:singleLine="true"
-            android:imeOptions="actionGo"
-            android:inputType="textUri" />
+            <Button android:id="@+id/btnBack" android:layout_width="44dp" android:layout_height="48dp" android:text="◀" android:focusable="true" />
+            <Button android:id="@+id/btnForward" android:layout_width="44dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="▶" android:focusable="true" />
+            <Button android:id="@+id/btnReload" android:layout_width="44dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="⟳" android:focusable="true" />
+            <Button android:id="@+id/btnHome" android:layout_width="44dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="⌂" android:focusable="true" />
 
-        <Button android:id="@+id/goButton" android:layout_width="wrap_content" android:layout_height="48dp" android:text="انتقال" android:focusable="true" />
-        <Button android:id="@+id/btnSaveBookmark" android:layout_width="44dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="★" android:focusable="true" />
-        <Button android:id="@+id/btnBookmarks" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="المفضلة" android:focusable="true" />
-        <Button android:id="@+id/btnOpenPdf" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="PDF" android:focusable="true" />
-        <Button android:id="@+id/btnCursorMode" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="فأرة" android:focusable="true" />
-    </LinearLayout>
+            <EditText
+                android:id="@+id/urlInput"
+                android:layout_width="360dp"
+                android:layout_height="48dp"
+                android:layout_marginHorizontal="8dp"
+                android:hint="اكتب رابط الموقع أو ملف PDF..."
+                android:textColor="#FFFFFF"
+                android:textColorHint="#888888"
+                android:background="#2C2C2C"
+                android:paddingHorizontal="14dp"
+                android:singleLine="true"
+                android:imeOptions="actionGo"
+                android:inputType="textUri" />
+
+            <Button android:id="@+id/goButton" android:layout_width="wrap_content" android:layout_height="48dp" android:text="انتقال" android:focusable="true" />
+            <Button android:id="@+id/btnZoomOut" android:layout_width="44dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="-" android:focusable="true" />
+            <Button android:id="@+id/btnZoomIn" android:layout_width="44dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="+" android:focusable="true" />
+            <Button android:id="@+id/btnSaveBookmark" android:layout_width="44dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="★" android:focusable="true" />
+            <Button android:id="@+id/btnBookmarks" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="المفضلة" android:focusable="true" />
+            <Button android:id="@+id/btnOpenPdf" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="PDF" android:focusable="true" />
+            <Button android:id="@+id/btnCursorMode" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="فأرة" android:focusable="true" />
+            <Button android:id="@+id/btnVideo4kMode" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="4dp" android:text="4K فيديو" android:focusable="true" />
+        </LinearLayout>
+    </HorizontalScrollView>
 
     <ProgressBar
         android:id="@+id/progressBar"
@@ -58,6 +66,12 @@
             android:id="@+id/webView"
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
+
+        <SurfaceView
+            android:id="@+id/video4kSurfaceView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
 
         <View
             android:id="@+id/cursorView"

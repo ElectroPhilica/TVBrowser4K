@@ -1,10 +1,18 @@
 package com.example.tvbrowser
 
+import android.app.Presentation
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfRenderer
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -13,7 +21,10 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -43,6 +54,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var cursorView: View
     private lateinit var btnCursorMode: Button
+    private lateinit var btnVideo4kMode: Button
+    private lateinit var video4kSurfaceView: SurfaceView
 
     private lateinit var pdfViewerLayout: LinearLayout
     private lateinit var pdfImageView: ImageView
@@ -59,13 +72,21 @@ class MainActivity : AppCompatActivity() {
     private var cursorY = 300f
     private var lastCursorMoveTime = 0L
 
+    // متغيرات خط أنابيب الفيديو 4K التجريبي
+    private var isVideo4kActive = false
+    private var virtualDisplay: VirtualDisplay? = null
+    private var presentation: WebPresentation? = null
+    private var encoder: MediaCodec? = null
+    private var decoder: MediaCodec? = null
+    @Volatile private var pipelineRunning = false
+
     private val pickPdfLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) openPdfFromUri(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableTrue4KResolution()
+        enableBestColorAnd4K()
         setContentView(R.layout.activity_main)
 
         webContainer = findViewById(R.id.webContainer)
@@ -74,6 +95,8 @@ class MainActivity : AppCompatActivity() {
         progressBar = findViewById(R.id.progressBar)
         cursorView = findViewById(R.id.cursorView)
         btnCursorMode = findViewById(R.id.btnCursorMode)
+        btnVideo4kMode = findViewById(R.id.btnVideo4kMode)
+        video4kSurfaceView = findViewById(R.id.video4kSurfaceView)
 
         pdfViewerLayout = findViewById(R.id.pdfViewerLayout)
         pdfImageView = findViewById(R.id.pdfImageView)
@@ -87,6 +110,25 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(homeUrl)
     }
 
+    private fun enableBestColorAnd4K() {
+        // تفعيل أوسع نطاق لوني متاح في الشاشة (Wide Color Gamut)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            @Suppress("DEPRECATION")
+            val display: Display = windowManager.defaultDisplay
+            val mode4k = display.supportedModes
+                .filter { it.physicalWidth >= 3840 && it.physicalHeight >= 2160 }
+                .minByOrNull { it.refreshRate }
+            if (mode4k != null) {
+                val params = window.attributes
+                params.preferredDisplayModeId = mode4k.modeId
+                window.attributes = params
+            }
+        }
+    }
+
     private fun setupCursorAppearance() {
         cursorView.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -97,7 +139,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupWebView() {
         val density = resources.displayMetrics.density
-        // إلغاء تكبير النظام التلقائي ليظهر كل بكسل بحجمه الحقيقي
         val exactScale = (100f / density).toInt().coerceIn(25, 100)
         webView.setInitialScale(exactScale)
 
@@ -106,23 +147,12 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true
             useWideViewPort = true
             loadWithOverviewMode = true
-            textZoom = 100
+            textZoom = 75
             mediaPlaybackRequiresUserGesture = true
-
-            // تفعيل أزرار التكبير والتصغير البرمجية وإجبار المواقع على نسخة الكمبيوتر
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
             userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        }
-
-        // عرض الدقة الفعلية التي سمحت بها الشاشة للتأكد
-        webView.post {
-            Toast.makeText(
-                this,
-                "الدقة الفعلية: ${webView.width}x${webView.height} | التكبير: ${exactScale}%",
-                Toast.LENGTH_LONG
-            ).show()
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -139,7 +169,6 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 urlInput.setText(url)
                 apply10FpsThrottle()
-                applyDesktopViewportScale() // فرض عرض سطح المكتب الكامل
             }
         }
 
@@ -163,12 +192,17 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnReload).setOnClickListener { webView.reload() }
         findViewById<Button>(R.id.btnHome).setOnClickListener { webView.loadUrl(homeUrl) }
         findViewById<Button>(R.id.goButton).setOnClickListener { loadEnteredUrl() }
+        findViewById<Button>(R.id.btnZoomOut).setOnClickListener { webView.zoomOut() }
+        findViewById<Button>(R.id.btnZoomIn).setOnClickListener { webView.zoomIn() }
         findViewById<Button>(R.id.btnSaveBookmark).setOnClickListener { saveCurrentBookmark() }
         findViewById<Button>(R.id.btnBookmarks).setOnClickListener { showBookmarksDialog() }
         findViewById<Button>(R.id.btnOpenPdf).setOnClickListener {
             pickPdfLauncher.launch(arrayOf("application/pdf"))
         }
         btnCursorMode.setOnClickListener { toggleCursorMode(!isCursorMode) }
+        btnVideo4kMode.setOnClickListener {
+            if (isVideo4kActive) stopVideo4kPipeline() else startVideo4kPipeline()
+        }
 
         urlInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -178,6 +212,206 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // =========================================================================
+    // البحث عن أفضل مشفر 4K عتادي + أفضل نظام ألوان وتشغيل طبقة الفيديو
+    // =========================================================================
+    private data class EncoderMatch(
+        val codecName: String,
+        val mimeType: String,
+        val bestProfile: Int,
+        val width: Int,
+        val height: Int
+    )
+
+    private fun findBest4KEncoder(): EncoderMatch? {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        val preferredMimes = listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)
+
+        for (mime in preferredMimes) {
+            for (info in list) {
+                if (!info.isEncoder) continue
+                val isHardware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    info.isHardwareAccelerated
+                } else {
+                    !info.name.startsWith("OMX.google.") && !info.name.startsWith("c2.android.")
+                }
+                if (!isHardware) continue
+                if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
+
+                val caps = info.getCapabilitiesForType(mime)
+                val vCaps = caps.videoCapabilities ?: continue
+                if (vCaps.isSizeSupported(3840, 2160)) {
+                    val bestProfile = pickBestColorProfile(mime, caps.profileLevels)
+                    return EncoderMatch(info.name, mime, bestProfile, 3840, 2160)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun pickBestColorProfile(mime: String, levels: Array<MediaCodecInfo.CodecProfileLevel>?): Int {
+        if (levels == null) return -1
+        val priority = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
+            listOf(
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+            )
+        } else {
+            listOf(
+                MediaCodecInfo.CodecProfileLevel.AVCProfileHigh444,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileMain
+            )
+        }
+        for (p in priority) {
+            if (levels.any { it.profile == p }) return p
+        }
+        return -1
+    }
+
+    private fun startVideo4kPipeline() {
+        val match = findBest4KEncoder()
+        if (match == null) {
+            Toast.makeText(
+                this,
+                "لم يتم العثور على مشفر فيديو 4K عتادي في هذا التلفزيون. سيستمر العرض العادي.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        try {
+            val format = MediaFormat.createVideoFormat(match.mimeType, match.width, match.height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 25_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 10)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                if (match.bestProfile != -1) {
+                    setInteger(MediaFormat.KEY_PROFILE, match.bestProfile)
+                }
+            }
+
+            val enc = MediaCodec.createByCodecName(match.codecName)
+            enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val inputSurface = enc.createInputSurface()
+            enc.start()
+            encoder = enc
+
+            video4kSurfaceView.visibility = View.VISIBLE
+            val outputSurface = video4kSurfaceView.holder.surface
+            if (!outputSurface.isValid) {
+                Toast.makeText(this, "سطح الفيديو غير جاهز بعد، أعد الضغط", Toast.LENGTH_SHORT).show()
+                stopVideo4kPipeline()
+                return
+            }
+
+            val dec = MediaCodec.createDecoderByType(match.mimeType)
+            dec.configure(format, outputSurface, null, 0)
+            dec.start()
+            decoder = dec
+
+            // نقل WebView إلى شاشة العرض الافتراضية بدقة 3840x2160
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            virtualDisplay = dm.createVirtualDisplay(
+                "TV4KWebDisplay",
+                match.width,
+                match.height,
+                320,
+                inputSurface,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+            )
+
+            presentation = WebPresentation(this, virtualDisplay!!.display, webView).apply { show() }
+
+            isVideo4kActive = true
+            pipelineRunning = true
+            btnVideo4kMode.text = "إيقاف 4K"
+
+            Toast.makeText(
+                this,
+                "تم تفعيل طبقة 4K عبر: ${match.codecName} (${match.mimeType})",
+                Toast.LENGTH_LONG
+            ).show()
+
+            startCodecLoop(enc, dec)
+        } catch (e: Exception) {
+            Toast.makeText(this, "تعذر تشغيل طبقة الفيديو 4K: ${e.message}", Toast.LENGTH_LONG).show()
+            stopVideo4kPipeline()
+        }
+    }
+
+    private fun startCodecLoop(enc: MediaCodec, dec: MediaCodec) {
+        Executors.newSingleThreadExecutor().execute {
+            val encInfo = MediaCodec.BufferInfo()
+            val decInfo = MediaCodec.BufferInfo()
+            while (pipelineRunning) {
+                try {
+                    val outIdx = enc.dequeueOutputBuffer(encInfo, 10_000)
+                    if (outIdx >= 0) {
+                        val encBuf = enc.getOutputBuffer(outIdx)
+                        if (encBuf != null && encInfo.size > 0) {
+                            val inIdx = dec.dequeueInputBuffer(10_000)
+                            if (inIdx >= 0) {
+                                val decBuf = dec.getInputBuffer(inIdx)
+                                decBuf?.clear()
+                                decBuf?.put(encBuf)
+                                dec.queueInputBuffer(inIdx, 0, encInfo.size, encInfo.presentationTimeUs, encInfo.flags)
+                            }
+                        }
+                        enc.releaseOutputBuffer(outIdx, false)
+                    }
+
+                    val decOutIdx = dec.dequeueOutputBuffer(decInfo, 0)
+                    if (decOutIdx >= 0) {
+                        dec.releaseOutputBuffer(decOutIdx, true)
+                    }
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }
+    }
+
+    private fun stopVideo4kPipeline() {
+        pipelineRunning = false
+        isVideo4kActive = false
+        btnVideo4kMode.text = "4K فيديو"
+        video4kSurfaceView.visibility = View.GONE
+
+        try { presentation?.dismiss() } catch (_: Exception) {}
+        presentation = null
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        virtualDisplay = null
+        try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
+        encoder = null
+        try { decoder?.stop(); decoder?.release() } catch (_: Exception) {}
+        decoder = null
+
+        if (webView.parent !== webContainer) {
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webContainer.addView(webView, 0)
+        }
+    }
+
+    private class WebPresentation(
+        context: Context,
+        display: Display,
+        private val contentWebView: WebView
+    ) : Presentation(context, display) {
+        override fun onCreate(savedInstanceState: Bundle?) {
+            super.onCreate(savedInstanceState)
+            setContentView(contentWebView)
+        }
+    }
+
+    // =========================================================================
+    // قارئ PDF والفأرة والمفضلة
+    // =========================================================================
     private fun setupPdfControls() {
         findViewById<Button>(R.id.btnPdfPrev).setOnClickListener {
             if (currentPdfPage > 0) renderPdfPage(currentPdfPage - 1)
@@ -236,7 +470,6 @@ class MainActivity : AppCompatActivity() {
 
         currentPdfPage = index
         val page = renderer.openPage(index)
-
         val targetWidth = 2160
         val targetHeight = (targetWidth * page.height) / page.width
         val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
@@ -285,7 +518,9 @@ class MainActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_DPAD_LEFT -> { moveCursor(-step, 0f); return true }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> { moveCursor(step, 0f); return true }
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                    simulateClickOnWebView(cursorX + 11f, cursorY + 11f)
+                    val scaleX = if (isVideo4kActive && webContainer.width > 0) 3840f / webContainer.width else 1f
+                    val scaleY = if (isVideo4kActive && webContainer.height > 0) 2160f / webContainer.height else 1f
+                    simulateClickOnWebView((cursorX + 11f) * scaleX, (cursorY + 11f) * scaleY)
                     return true
                 }
                 KeyEvent.KEYCODE_BACK -> { toggleCursorMode(false); return true }
@@ -348,21 +583,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun enableTrue4KResolution() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            @Suppress("DEPRECATION")
-            val display: Display = windowManager.defaultDisplay
-            val mode4k = display.supportedModes
-                .filter { it.physicalWidth >= 3840 && it.physicalHeight >= 2160 }
-                .minByOrNull { it.refreshRate }
-            if (mode4k != null) {
-                val params = window.attributes
-                params.preferredDisplayModeId = mode4k.modeId
-                window.attributes = params
-            }
-        }
-    }
-
     private fun apply10FpsThrottle() {
         val jsThrottle = """
             (function() {
@@ -384,23 +604,6 @@ class MainActivity : AppCompatActivity() {
             })();
         """.trimIndent()
         webView.evaluateJavascript(jsThrottle, null)
-    }
-
-    private fun applyDesktopViewportScale() {
-        val jsViewport = """
-            (function() {
-                var meta = document.querySelector('meta[name="viewport"]');
-                if (!meta) {
-                    meta = document.createElement('meta');
-                    meta.name = 'viewport';
-                    document.head.appendChild(meta);
-                }
-                // إجبار الصفحة على العرض بدقة سطح مكتب عريضة وإلغاء التكبير
-                var scale = (1 / (window.devicePixelRatio || 1)).toFixed(2);
-                meta.content = 'width=3840, initial-scale=' + scale;
-            })();
-        """.trimIndent()
-        webView.evaluateJavascript(jsViewport, null)
     }
 
     private fun loadEnteredUrl() {
@@ -428,6 +631,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopVideo4kPipeline()
         closePdfResources()
         super.onDestroy()
     }
